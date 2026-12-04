@@ -39,6 +39,13 @@
   let ripples = [];   // 冰面涟漪
   let glints = [];    // 水面鳞光
   let sparks = [];    // 飘落的金色光尘
+  let trail = [];     // 鼠标划过的金屑
+
+  // 定制信息：?to=小明&from=阿砚&msg=圣诞快乐
+  const URLP = new URLSearchParams(location.search);
+  const MSG_TEXT = (URLP.get('msg') || '').slice(0, 40).trim() || 'Merry Christmas';
+  const TO_TEXT = (URLP.get('to') || '').slice(0, 20).trim();
+  const FROM_TEXT = (URLP.get('from') || '').slice(0, 20).trim();
   let branches = [];  // 枝干骨架
 
   let aurora = null;   // 极光离屏图（贴图未就绪时的兜底）
@@ -48,6 +55,7 @@
   const treeBuckets = new Map();      // 树体粒子分桶
 
   let yaw = 0;
+  let pitchAngle = -0.10;
   let autoSpin = true;
   let spinSpeed = 0.07;
   let t0 = 0;
@@ -313,121 +321,133 @@
     };
   }
 
-  // ---------- 树的枝轮轮廓 ----------
-  // t: 0=树顶 1=树底；ang: 绕轴角度。返回相对 TREE_R 的半径系数。
-  const LAYERS = 8;          // 枝轮层数
+// ---------- 树的枝轮轮廓 ----------
+  // t: 0=树顶 1=树底。返回相对 TREE_R 的半径系数（只用于灯带/挂饰贴面）。
+  const LAYERS = 20;          // 枝轮层数（多了才有真实的层次）
   function treeProfile(t, ang) {
     if (t <= 0) return 0;
+    // 整体锥形包络
+    const cone = Math.pow(t, 0.86);
+    // 每隔几层缩一下，形成枝叶的裙边起伏
     const lt = t * LAYERS;
-    const li = Math.min(LAYERS - 1, Math.floor(lt));
-    const lf = lt - li;                    // 层内：0 层顶(窄) → 1 层底(宽)
-
-    // 该层的基准半径：越往下层越大（树是上窄下宽）
-    const cone = (li + 1) / LAYERS;
-
-    // 层内从窄张开到最宽，进下一层时突然收窄 → 锯齿状轮廓
-    const r = cone * (0.16 + 0.84 * Math.pow(lf, 0.55));
-
-    // 枝梢起伏：让外缘不是光滑圆弧，每层伸出几根枝
-    const spikes = 5 + (li % 3);
-    const jag = 1 + 0.20 * Math.sin(ang * spikes + li * 1.9)
-                  + 0.08 * Math.sin(ang * spikes * 2.3 - li * 0.7);
-
-    return Math.max(0, r * jag);
+    const lf = lt - Math.floor(lt);
+    const skirt = 0.86 + 0.14 * Math.pow(lf, 0.5);
+    // 枝梢起伏
+    const jag = 1 + 0.10 * Math.sin(ang * 7 + Math.floor(lt) * 1.7)
+                  + 0.05 * Math.sin(ang * 13 - Math.floor(lt) * 0.9);
+    return Math.max(0, cone * skirt * jag);
   }
 
   function build() {
     parts = [];
-    // 枝干几何：每层从主轴分出一圈枝，枝梢落在粒子轮廓的枝尖上
+
+    // ---------- 枝轮：每层一圈下垂的枝条 ----------
+    const WHORLS = 15;
+    const Y_TOP = TREE_H / 2;
+    const Y_BOT = -TREE_H / 2;
     branches = [];
-    for (let li = 0; li < LAYERS; li++) {
-      const tMid = (li + 0.92) / LAYERS;
-      const yBase = TREE_H / 2 - tMid * TREE_H;
-      const nB = 5 + (li % 3);
-      for (let k = 0; k < nB; k++) {
-        const ang = (k / nB) * TAU + li * 0.63 + rand(-0.22, 0.22);
-        const rNorm = treeProfile(tMid, ang);
-        const r = rNorm * TREE_R * rand(0.82, 1.04);
-        branches.push({
-          t: tMid,
-          y0: yBase + 0.035,
-          x1: Math.cos(ang) * r,
-          y1: yBase - 0.055,
-          z1: Math.sin(ang) * r
-        });
+
+    for (let w = 0; w < WHORLS; w++) {
+      const u = (w + 0.5) / WHORLS;              // 0 顶 → 1 底
+      const y = Y_TOP - u * (Y_TOP - Y_BOT);
+      const R = TREE_R * Math.pow(u, 0.86) + TREE_R * 0.03;
+
+      // 底部的枝更多更长，顶部稀疏——真实冷杉就是这样
+      const nb = Math.round(5 + 11 * u);
+      for (let b = 0; b < nb; b++) {
+        const ang = TAU * (b + 0.5 * Math.random()) / nb + w * 0.77;
+        const L = R * rand(0.86, 1.10);
+        branches.push({ u, y, ang, L, w });
       }
     }
 
     const N = Q().parts;
+    const woodShare = 0.10;                       // 主干占比
+    const branchParticles = Math.round(N * 0.90);
+    const perBranch = Math.max(3, Math.round(branchParticles / branches.length));
 
-    for (let i = 0; i < N; i++) {
-      const tipN = Math.round(N * 0.077);
-      const ang = Math.random() * TAU;
-      const role = Math.random();
+    // ---------- 沿枝条生长的针叶粒子 ----------
+    for (let bi = 0; bi < branches.length; bi++) {
+      const br = branches[bi];
+      const cosA = Math.cos(br.ang), sinA = Math.sin(br.ang);
+      const n = Math.max(2, Math.round(perBranch * (0.45 + 0.9 * br.L / TREE_R)));
 
-      let home;
-      let isWood = false;
+      for (let k = 0; k < n; k++) {
+        // s: 0 主干端 → 1 枝梢，指数让根部更密
+        const sp = Math.pow(Math.random(), 0.62);
+        const sl = sp * br.L;
 
-      if (role < 0.07) {
-        // 主干：贴着中轴的密集粒子柱
-        const t = i < tipN ? -0.022 + (i / tipN) * 0.132 : Math.pow(Math.random(), 0.52);
-        const r = Math.pow(Math.random(), 0.7) * 0.055 * TREE_R;
-        home = { x: Math.cos(ang) * r, y: TREE_H / 2 - t * TREE_H, z: Math.sin(ang) * r };
-        isWood = true;
-      } else if (role < 0.34) {
-        // 枝干：沿枝条路径撒粒子，越靠内越密
-        const b = branches[(Math.random() * branches.length) | 0];
-        const u = Math.pow(Math.random(), 0.72);
-        const spread = 0.010 + 0.012 * u;
-        home = {
-          x: b.x1 * u + rand(-spread, spread),
-          y: b.y0 + (b.y1 - b.y0) * u + rand(-spread * 0.8, spread * 0.8),
-          z: b.z1 * u + rand(-spread, spread)
-        };
-        isWood = true;
-      } else {
-        // 枝叶：填在枝轮轮廓上
-        const t = i < tipN ? -0.022 + (i / tipN) * 0.132 : Math.pow(Math.random(), 0.52);
-        const prof = treeProfile(t, ang);
-        const shell = Math.random() < 0.8;
-        const rr = prof * TREE_R * (shell ? rand(0.86, 1.0) : rand(0.2, 0.82));
-        const droop = 0.020 * (rr / TREE_R);
-        home = {
-          x: Math.cos(ang) * rr,
-          y: TREE_H / 2 - t * TREE_H - droop,
-          z: Math.sin(ang) * rr
-        };
-      }
+        // 侧向散开：越靠枝梢越蓬松
+        const spread = (0.012 + 0.055 * sp) * (Math.random() + Math.random() + Math.random() - 1.5) * 0.9;
 
-      const mirrorY = -TREE_H / 2 - (home.y + TREE_H / 2) * 0.28;
+        const x = cosA * sl - sinA * spread;
+        const z = sinA * sl + cosA * spread;
 
-      // 枝干用更亮更实的颜色，粒子也大颗
-      let col, sz;
-      if (isWood) {
-        const warm = Math.random() < 0.45;
-        col = warm
-          ? `hsl(${42 + Math.random() * 12}, 92%, ${74 + Math.random() * 18}%)`
-          : `hsl(${195 + Math.random() * 25}, ${30 + Math.random() * 45}%, ${86 + Math.random() * 12}%)`;
-        sz = rand(0.0040, 0.0090);
-      } else {
+        // 枝条抛物线：先微抬，再明显下垂
+        const y = br.y + 0.03 * sl - 0.34 * sl * sl + (Math.random() - 0.5) * 0.018;
+
+        // 朝上的面更亮（伪法线）；越靠枝梢越亮，枝内偏暗（伪 AO）
+        const ao = (0.55 + 0.45 * Math.pow(sp, 1.3)) * (0.75 + Math.random() * 0.35);
+
+        const isTip = sp > 0.72 && Math.random() < 0.5;
         const picked = pickColor();
-        col = picked.c;
-        sz = picked.s;
-      }
+        const col = isTip ? 'hsl(48, 100%, 78%)' : picked.c;
 
+        parts.push({
+          home: { x, y, z },
+          mirror: { x: x * 1.06, y: -TREE_H / 2 - (y + TREE_H / 2) * 0.28, z: z * 1.06 },
+          color: col,
+          size: picked.s * (isTip ? 1.15 : 1),
+          depth: ao,
+          phase: Math.random() * TAU,
+          start: { x: x * 0.15 + rand(-0.04, 0.04), y: TREE_H / 2 + 0.045, z: z * 0.15 + rand(-0.04, 0.04) },
+          grow0: 2.8 + (1 - (y + TREE_H / 2) / TREE_H) * 2.3 + Math.random() * 0.18,
+          growDur: 0.9
+        });
+      }
+    }
+
+    // ---------- 暗内锥：防止从缝隙看穿 ----------
+    const innerN = Math.round(N * 0.10);
+    for (let i = 0; i < innerN; i++) {
+      const t = Math.pow(Math.random(), 0.55);
+      const y = Y_TOP - t * (Y_TOP - Y_BOT);
+      const ang = Math.random() * TAU;
+      const r = TREE_R * Math.pow(t, 0.86) * 0.78 * Math.random();
+      const x = Math.cos(ang) * r, z = Math.sin(ang) * r;
       parts.push({
-        home,
-        mirror: { x: home.x * 1.06, y: mirrorY, z: home.z * 1.06 },
-        color: col,
-        size: sz,
-        depth: isWood ? (0.85 + 0.15 * Math.random()) : (0.5 + 0.5 * Math.random()),
+        home: { x, y, z },
+        mirror: { x: x * 1.06, y: -TREE_H / 2 - (y + TREE_H / 2) * 0.28, z: z * 1.06 },
+        color: 'hsl(150, 70%, 26%)',
+        size: 0.004,
+        depth: 0.35,
         phase: Math.random() * TAU,
-        start: {
-          x: home.x * 0.15 + rand(-0.04, 0.04),
-          y: TREE_H / 2 + 0.045,
-          z: home.z * 0.15 + rand(-0.04, 0.04)
-        },
-        grow0: 2.8 + (1 - (home.y + TREE_H / 2) / TREE_H) * 2.3 + Math.random() * 0.18,
+        start: { x: x * 0.15, y: TREE_H / 2 + 0.045, z: z * 0.15 },
+        grow0: 2.8 + (1 - (y + TREE_H / 2) / TREE_H) * 2.3,
+        growDur: 0.9
+      });
+    }
+
+    // ---------- 主干 ----------
+    const woodN = Math.round(N * woodShare);
+    for (let i = 0; i < woodN; i++) {
+      const t = Math.random();
+      const y = Y_TOP - t * (Y_TOP - Y_BOT);
+      const ang = Math.random() * TAU;
+      const r = Math.pow(Math.random(), 0.7) * 0.055 * TREE_R;
+      const x = Math.cos(ang) * r, z = Math.sin(ang) * r;
+      const warm = Math.random() < 0.45;
+      parts.push({
+        home: { x, y, z },
+        mirror: { x: x * 1.06, y: -TREE_H / 2 - (y + TREE_H / 2) * 0.28, z: z * 1.06 },
+        color: warm
+          ? `hsl(${42 + Math.random() * 12}, 92%, ${74 + Math.random() * 18}%)`
+          : `hsl(${195 + Math.random() * 25}, ${30 + Math.random() * 45}%, ${86 + Math.random() * 12}%)`,
+        size: rand(0.0040, 0.0090),
+        depth: 0.85 + 0.15 * Math.random(),
+        phase: Math.random() * TAU,
+        start: { x: x * 0.15, y: TREE_H / 2 + 0.045, z: z * 0.15 },
+        grow0: 2.8 + (1 - (y + TREE_H / 2) / TREE_H) * 2.3 + Math.random() * 0.18,
         growDur: 0.9
       });
     }
@@ -694,7 +714,7 @@
     if (autoSpin) yaw += spinSpeed * dt;
 
     const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
-    const pitch = -0.10;
+    const pitch = pitchAngle;
     const cosP = Math.cos(pitch), sinP = Math.sin(pitch);
 
     // ---------- 背景：烘焙成一张图，每帧只 drawImage 一次 ----------
@@ -1037,45 +1057,84 @@
     ctx.globalAlpha = 1;
     ctx.restore();
 
+    // ---------- 鼠标划过的金屑 ----------
+    if (trail.length) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (let i = trail.length - 1; i >= 0; i--) {
+        const p = trail[i];
+        p.life += dt;
+        if (p.life > 0.7) { trail.splice(i, 1); continue; }
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        const k = 1 - p.life / 0.7;
+        ctx.globalAlpha = k * 0.82;
+        ctx.fillStyle = 'rgb(255, 228, 150)';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 1.9 * k + 0.5, 0, TAU);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      ctx.restore();
+    }
+
     // ---------- 祝福文字：手写感，从左到右一笔一笔浮现 ----------
     const textT = clamp((time - 6.4) / 3.4, 0, 1);
     if (textT > 0) {
-      const fs = Math.max(20, Math.min(W * 0.042, H * 0.052));
-      const txt = 'Merry Christmas';
+      const fs = Math.max(18, Math.min(W * 0.042, H * 0.052));
+      const sub = [TO_TEXT ? 'To ' + TO_TEXT : '', FROM_TEXT ? 'From ' + FROM_TEXT : '']
+        .filter(Boolean).join('   ·   ');
+
       ctx.save();
       ctx.translate(cx, groundY + H * 0.14);
       ctx.rotate(-0.03);
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.font = `italic ${fs}px "Segoe Script", "Brush Script MT", "STXingkai", cursive`;
 
-      const tw = ctx.measureText(txt).width;
-      const x0 = -tw / 2;
-
-      // 矩形裁剪，从左往右揭开
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(x0 - 40, -fs * 1.5, tw * textT + 40, fs * 3);
-      ctx.clip();
-      ctx.globalAlpha = 0.96;
-      ctx.shadowColor = 'rgba(160, 215, 255, 0.85)';
-      ctx.shadowBlur = 20;
-      ctx.fillStyle = 'rgba(242, 250, 255, 0.96)';
-      ctx.fillText(txt, x0, 0);
-      ctx.restore();
-
-      // 笔尖光点
-      if (textT < 0.999) {
-        const px = x0 + tw * textT;
-        const pen = ctx.createRadialGradient(px, 0, 0, px, 0, fs * 0.85);
-        pen.addColorStop(0, 'rgba(255,255,255,0.9)');
-        pen.addColorStop(0.4, 'rgba(180, 225, 255, 0.35)');
-        pen.addColorStop(1, 'rgba(150, 205, 255, 0)');
-        ctx.fillStyle = pen;
+      const drawTyped = (str, size, dy, alpha, reveal) => {
+        ctx.font = `italic ${size}px "Segoe Script", "Brush Script MT", "STXingkai", cursive`;
+        const w = ctx.measureText(str).width;
+        const x0 = -w / 2;
+        ctx.save();
         ctx.beginPath();
-        ctx.arc(px, 0, fs * 0.85, 0, TAU);
-        ctx.fill();
+        ctx.rect(x0 - size * 2, dy - size * 1.6, w * reveal + size * 2, size * 3.2);
+        ctx.clip();
+        ctx.globalAlpha = alpha;
+        ctx.shadowColor = 'rgba(160, 215, 255, 0.85)';
+        ctx.shadowBlur = 20;
+        ctx.fillStyle = 'rgba(242, 250, 255, 0.96)';
+        ctx.fillText(str, x0, dy);
+        ctx.restore();
+
+        if (reveal < 0.999) {
+          const px = x0 + w * reveal;
+          const pen = ctx.createRadialGradient(px, dy, 0, px, dy, size * 0.85);
+          pen.addColorStop(0, 'rgba(255,255,255,0.9)');
+          pen.addColorStop(0.4, 'rgba(180, 225, 255, 0.35)');
+          pen.addColorStop(1, 'rgba(150, 205, 255, 0)');
+          ctx.fillStyle = pen;
+          ctx.beginPath();
+          ctx.arc(px, dy, size * 0.85, 0, TAU);
+          ctx.fill();
+        }
+        return w;
+      };
+
+      // 主祝福语（可被 ?msg= 覆盖）
+      const mainW = drawTyped(MSG_TEXT, fs, 0, 0.96, textT);
+
+      // 收发件人（有参数才显示）
+      if (sub) {
+        const subT = clamp((time - 9.4) / 2.2, 0, 1);
+        if (subT > 0) {
+          ctx.save();
+          ctx.translate(-mainW * 0.5, 0);
+          ctx.translate(mainW * 0.5, 0);
+          ctx.restore();
+          drawTyped(sub, fs * 0.42, fs * 1.15, 0.78, subT);
+        }
       }
+
       ctx.restore();
       ctx.globalAlpha = 1;
     }
@@ -1086,17 +1145,31 @@
   // ---------- 交互 ----------
   let dragging = false;
   let lastX = 0;
+  let lastY = 0;
 
   cv.addEventListener('pointerdown', e => {
     dragging = true;
     lastX = e.clientX;
+    lastY = e.clientY;
     autoSpin = false;
     document.body.classList.add('dragging');
   });
   cv.addEventListener('pointermove', e => {
+    // 划过上半屏时撒出金屑（拖拽时也撒，但不影响旋转）
+    if (e.clientY < H * 0.72 && Math.random() < 0.45 && trail.length < 260) {
+      trail.push({
+        x: e.clientX, y: e.clientY,
+        vx: (Math.random() - 0.5) * 34,
+        vy: 14 + Math.random() * 30,
+        life: 0
+      });
+    }
+
     if (!dragging) return;
     yaw += (e.clientX - lastX) * 0.006;
+    pitchAngle = clamp(pitchAngle + (e.clientY - lastY) * 0.004, -0.45, 0.38);
     lastX = e.clientX;
+    lastY = e.clientY;
   });
   const endDrag = () => { dragging = false; document.body.classList.remove('dragging'); };
   cv.addEventListener('pointerup', endDrag);
