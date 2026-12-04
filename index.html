@@ -52,6 +52,7 @@
   let auroraImg = null; // 极光实拍贴图
   let codeTex = null; // 代码文字层离屏图
   let reflCv = null, reflCtx = null;  // 倒影离屏
+  let bloomCv = null, bloomCtx = null; // 伪 bloom 离屏（低分辨率）
   const treeBuckets = new Map();      // 树体粒子分桶
 
   let yaw = 0;
@@ -193,6 +194,16 @@
 
     if (!glowSprite) buildGlow();
     aurora = buildAurora();
+
+    // bloom 离屏：主画面缩到 1/5，放大回来就是柔光
+    const bw = Math.max(1, Math.floor(W / 5));
+    const bh = Math.max(1, Math.floor(H / 5));
+    if (!bloomCv) {
+      bloomCv = document.createElement('canvas');
+      bloomCtx = bloomCv.getContext('2d');
+    }
+    bloomCv.width = bw;
+    bloomCv.height = bh;
     codeTex = buildCode();
     buildBg();
     build();
@@ -783,6 +794,16 @@
     ctx.restore();
 
     // ---------- 树体 ----------
+    // 撞击后沿树高向下扫过的高斯光脉冲
+    const IMPACT_T = 3.2;
+    let sweep = 0, sweepY = 0;
+    const sinceImpact = time - IMPACT_T;
+    if (sinceImpact > 0 && sinceImpact < 1.7) {
+      const kU = sinceImpact * 3.2;           // 光波沿高度推进的速度
+      sweepY = kU;                            // 距树顶的距离
+      sweep = 1.0;
+    }
+
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     for (const p of parts) {
@@ -798,10 +819,18 @@
       const q = project(hx, hy, hz, cosY, sinY, cosP, sinP);
       if (q.sx < -20 || q.sx > W + 20) continue;
 
-      const sz = Math.max(0.85, p.size * q.k);
+      // 离树顶越远，脉冲到达得越晚
+      let pulse = 0;
+      if (sweep > 0) {
+        const dist = (TREE_H / 2) - p.home.y;
+        const d2 = (sweepY - dist) / 0.42;
+        pulse = 1.25 * Math.exp(-d2 * d2);
+      }
+
+      const sz = Math.max(0.85, p.size * q.k * (1 + pulse * 0.45));
       const near = clamp((q.k / K - 0.72) / 0.5, 0, 1);
       const twinkle = 0.78 + 0.22 * Math.sin(time * 2.2 + p.phase);
-      ctx.globalAlpha = (0.30 + 0.45 * near) * p.depth * twinkle * (0.15 + 0.85 * e);
+      ctx.globalAlpha = Math.min(1, (0.30 + 0.45 * near) * p.depth * twinkle * (0.15 + 0.85 * e) * (1 + pulse));
       ctx.fillStyle = p.color;
       ctx.fillRect(q.sx, q.sy, sz, sz);
     }
@@ -1075,6 +1104,17 @@
         ctx.fill();
       }
       ctx.globalAlpha = 1;
+      ctx.restore();
+    }
+
+    // ---------- 伪 bloom：整幅缩到 1/5 再放大叠回去，得到柔和的光晕 ----------
+    if (bloomCv && !LOW) {
+      bloomCtx.clearRect(0, 0, bloomCv.width, bloomCv.height);
+      bloomCtx.drawImage(cv, 0, 0, bloomCv.width, bloomCv.height);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.40;
+      ctx.drawImage(bloomCv, 0, 0, W, H);
       ctx.restore();
     }
 
