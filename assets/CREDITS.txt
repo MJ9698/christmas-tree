@@ -1,0 +1,10 @@
+极光贴图来源
+============
+
+文件: assets/aurora.jpg
+作品: Aurora and perseids.jpg
+作者: 见 Wikimedia Commons 页面
+许可: CC BY 4.0
+来源: https://commons.wikimedia.org/wiki/File:Aurora_and_perseids.jpg
+
+用法: 画面只取该照片上部约 44%（纯天空区域），叠加压暗和渐隐处理后作为背景。
