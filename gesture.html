@@ -669,57 +669,58 @@ import { GestureRecognizer, FilesetResolver } from './vendor/mp/vision_bundle.mj
     // 隐式方程 (x²+y²−1)³ − x²y³ ≤ 0 做拒绝采样：内部均匀，不会在中轴堆出一条线
     const HEART_K = 1.05;
     const HEART_D = 0.72;                                  // 半厚：心形做得够厚，中间留空腔
+    // 标准爱心参数方程 → 极角半径表。用查表做内部采样，形状跟着参数方程走，密度也均匀
+    // x = 16sin³t/16, y = (13cos t − 5cos2t − 2cos3t − cos4t)/16
+    const RIM_BINS = 720;
+    const RIM_R = new Float32Array(RIM_BINS);
+    for (let i = 0; i < 6000; i++) {
+      const t = (i / 6000) * TAU;
+      const px = Math.sin(t) ** 3;
+      const py = (13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)) / 16;
+      const ang = Math.atan2(py, px);
+      const bin = Math.floor(((ang + Math.PI) / TAU) * RIM_BINS) % RIM_BINS;
+      const r = Math.hypot(px, py);
+      if (r > RIM_R[bin]) RIM_R[bin] = r;
+    }
+    for (let i = 1; i < RIM_BINS; i++) if (RIM_R[i] === 0) RIM_R[i] = RIM_R[i - 1];
+    const HEART_Y0 = 0.375;                                // 参数方程的几何中心在原点下方，抬回来
+    const heartRadius = a => {
+      const f = ((a + Math.PI) / TAU) * RIM_BINS;
+      const i = Math.floor(f) % RIM_BINS, j = (i + 1) % RIM_BINS, w = f - Math.floor(f);
+      return RIM_R[i] * (1 - w) + RIM_R[j] * w;
+    };
     const heartPt = () => {
+      const a = Math.random() * TAU;
+      const rMax = heartRadius(a);
       const onEdge = Math.random() < 0.20;
-      let x = 0, y = 0, f = -1;
-      for (let i = 0; i < 600; i++) {
-        x = (Math.random() * 2 - 1) * 1.2;
-        y = (Math.random() * 2 - 1) * 1.25;
-        const a = x * x + y * y - 1;
-        f = a * a * a - x * x * y * y * y;
-        const inside = onEdge ? Math.abs(f) < 0.06 : f < 0;
-        if (!inside) continue;
-        // 越靠中心越容易被接受：鼓起来的地方厚，粒子自然更密
-        if (onEdge || Math.random() < 0.55 + 0.45 * Math.pow(clamp(-f, 0, 1), 0.55)) break;
-      }
-      // 厚度随离边界的距离变化：中心鼓、边缘薄
-      const bulge = Math.pow(clamp(-f, 0, 1), 0.55);
-      // 空心壳：粒子只贴在前壳/后壳上，中间是空的，侧看能看出厚度
+      // 边缘一圈贴轮廓；内部用 sqrt 分布 → 单位面积粒子数一致，不会在中轴堆线
+      const rn = onEdge ? 0.93 + Math.random() * 0.07 : Math.sqrt(Math.random());
+      const r = rMax * rn;
+      const x = Math.cos(a) * r;
+      const y = Math.sin(a) * r;
+      // 厚度随离边界远近变化：中间鼓、边缘薄。取前后壳，中间留空腔
+      const bulge = Math.sqrt(Math.max(0, 1 - rn * rn));
       const side = Math.random() < 0.5 ? -1 : 1;
       const zn = side * bulge;
       return {
         x: x * HEART_K + (Math.random() - 0.5) * 0.01,
-        y: y * HEART_K + (Math.random() - 0.5) * 0.01,
+        y: (y + HEART_Y0) * HEART_K + (Math.random() - 0.5) * 0.01,
         z: (zn + (Math.random() - 0.5) * 0.05) * HEART_D * HEART_K,
         zn, bulge
       };
     };
-    // 心形轮廓：沿射线扫出隐式方程的边界，给灯带用，跟内部粒子严丝合缝
+    // 心形轮廓：直接用半径表取边界点，跟内部粒子严丝合缝
     const rimPt = () => {
-      const th = Math.random() * TAU;
-      const dx = Math.cos(th), dy = Math.sin(th);
-      let fPrev = null, rPrev = 0;
-      for (let r = 0.05; r < 1.6; r += 0.012) {
-        const x = dx * r, y = dy * r;
-        const a = x * x + y * y - 1;
-        const f = a * a * a - x * x * y * y * y;
-        if (f > 0) {
-          if (fPrev !== null) {
-            const t = -fPrev / (f - fPrev);              // 线性插值边界
-            const rr = rPrev + (r - rPrev) * t;
-            const jit = 1 + (Math.random() - 0.5) * 0.018;
-            const inset = 0.88;                            // 往里收一点，不贴死轮廓
-            return {
-              x: dx * rr * jit * HEART_K * inset,
-              y: dy * rr * jit * HEART_K * inset,
-              z: (Math.random() - 0.5) * 0.28
-            };
-          }
-          break;
-        }
-        fPrev = f; rPrev = r;
-      }
-      return heartPt();
+      const a = Math.random() * TAU;
+      const rr = heartRadius(a) * (0.94 + Math.random() * 0.04);   // 往里收一点，不贴死轮廓
+      const x = Math.cos(a) * rr;
+      const y = Math.sin(a) * rr;
+      const th = Math.random() - 0.5;
+      return {
+        x: x * HEART_K,
+        y: (y + HEART_Y0) * HEART_K,
+        z: th * 0.22 * HEART_K
+      };
     };
     for (const p of parts) {
       p.hv = heartPt();
@@ -871,18 +872,20 @@ import { GestureRecognizer, FilesetResolver } from './vendor/mp/vision_bundle.mj
 
   function watchFps(now, dt) {
     if (param.get('q')) return;            // 手动指定档位就不再自动降
-    if (now - t0 < 1200) return;           // 开场动画期间不测
+    if (now - t0 < 1600) return;           // 开场动画期间不测
     if (!fpsWatchStart) fpsWatchStart = now;
     fpsSamples.push(dt);
-    if (now - fpsWatchStart < 1500) return;
+    if (now - fpsWatchStart < 1800) return;
 
     const avg = fpsSamples.reduce((a, b) => a + b, 0) / fpsSamples.length;
     const fps = 1 / Math.max(avg, 0.001);
     fpsSamples.length = 0;
     fpsWatchStart = 0;
 
-    // 只在明显卡时降，最多降两次；不回升，避免反复重建
-    if (fps < 26 && tier < 3 && downgrades < 2) {
+    // 手势开着时摄像头推理本身就在抢 CPU，不能拿它当“机器跑不动”的证据，
+    // 否则一开手势就降档，树和心形会突然变稀变暗（而且降了不回升，再也回不去）
+    const floor = hand.ready ? 13 : 20;
+    if (fps < floor && tier < 2 && downgrades < 1) {
       tier += 1;
       downgrades += 1;
       LOW = tier > 0;
