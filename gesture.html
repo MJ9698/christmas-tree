@@ -944,6 +944,38 @@ import { GestureRecognizer, FilesetResolver } from './vendor/mp/vision_bundle.mj
     }
   }
 
+  // 自己下载并显示进度：MediaPipe 自带的下载器在国内拉 18MB 时会长时间没有任何反馈
+  // 超时按“多久没收到数据”算，而不是总时长——慢总比直接失败好
+  async function fetchAsset(url, label, onPct) {
+    const ctrl = new AbortController();
+    let idle = setTimeout(() => ctrl.abort(), 45000);
+    const bump = () => { clearTimeout(idle); idle = setTimeout(() => ctrl.abort(), 45000); };
+    try {
+      const res = await fetch(url, { signal: ctrl.signal });
+      if (!res.ok) throw new Error(`${label} HTTP ${res.status}`);
+      const total = Number(res.headers.get('content-length')) || 0;
+      const reader = res.body.getReader();
+      const chunks = [];
+      let got = 0, lastPct = -1;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bump();
+        chunks.push(value);
+        got += value.length;
+        const pct = total ? Math.round((got / total) * 100) : -1;
+        if (pct !== lastPct && (pct === -1 || pct % 5 === 0 || pct === 100)) {
+          lastPct = pct;
+          onPct(pct, got, total);
+        }
+      }
+      const buf = new Uint8Array(got);
+      let off = 0;
+      for (const c of chunks) { buf.set(c, off); off += c.length; }
+      return buf;
+    } finally { clearTimeout(idle); }
+  }
+
   async function startHand() {
     if (hand.loading || hand.ready) return;
     hand.loading = true;
@@ -957,12 +989,37 @@ import { GestureRecognizer, FilesetResolver } from './vendor/mp/vision_bundle.mj
       });
       videoEl.srcObject = handStream;
       await videoEl.play();
+
+      // 先把 wasm 和模型拉下来（带进度、并发两个连接），再交给 MediaPipe
+      let modelBuf = null;
+      try {
+        const prog = { wasm: 0, model: 0 };
+        const show = () => setStatus('准备手势模型…', `wasm ${prog.wasm}% · 模型 ${prog.model}%`, '');
+        show();
+        const [, , mBuf] = await Promise.all([
+          fetchAsset('./vendor/mp/wasm/vision_wasm_internal.js', 'wasm loader', () => {}),
+          fetchAsset('./vendor/mp/wasm/vision_wasm_internal.wasm', 'wasm',
+            p => { prog.wasm = p < 0 ? 0 : p; show(); }),
+          fetchAsset('./vendor/models/gesture_recognizer.task', 'model',
+            p => { prog.model = p < 0 ? 0 : p; show(); })
+        ]);
+        modelBuf = mBuf;
+      } catch (eFetch) {
+        console.warn('[gesture] 预下载失败，改交给 MediaPipe 自己下', eFetch);
+        setStatus('准备手势模型…', '下载失败，点这里重试', 'err');
+        hand.loading = false;
+        return;
+      }
+
+      setStatus('准备手势模型…', '初始化推理引擎', '');
       const fileset = await FilesetResolver.forVisionTasks('./vendor/mp/wasm');
       filesetRef = fileset;
       // GPU delegate 在部分 Windows 显卡上能初始化却不生结果，默认走 CPU（够快、稳）
       const useGpu = URLP.get('gpu') === '1';
       let opts = {
-        baseOptions: { modelAssetPath: './vendor/models/gesture_recognizer.task', delegate: useGpu ? 'GPU' : 'CPU' },
+        baseOptions: modelBuf
+          ? { modelAssetBuffer: modelBuf, delegate: useGpu ? 'GPU' : 'CPU' }
+          : { modelAssetPath: './vendor/models/gesture_recognizer.task', delegate: useGpu ? 'GPU' : 'CPU' },
         runningMode: 'VIDEO', numHands: 1,
         minHandDetectionConfidence: 0.5, minTrackingConfidence: 0.5,
         cannedGesturesClassifierOptions: { scoreThreshold: 0.55 }
