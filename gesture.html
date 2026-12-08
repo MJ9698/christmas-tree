@@ -948,30 +948,31 @@ import { GestureRecognizer, FilesetResolver } from './vendor/mp/vision_bundle.mj
   }
 
   // 自己下载并显示进度：MediaPipe 自带的下载器在国内拉 18MB 时会长时间没有任何反馈
+  // 不用 content-length：Pages 对 wasm 走 gzip，头里是压缩后大小，读完却是解压后大小（会算出 115%）
   // 超时按“多久没收到数据”算，而不是总时长——慢总比直接失败好
-  async function fetchAsset(url, label, onPct) {
+  async function fetchAsset(url, label, expected, onProgress) {
     const ctrl = new AbortController();
     let idle = setTimeout(() => ctrl.abort(), 45000);
     const bump = () => { clearTimeout(idle); idle = setTimeout(() => ctrl.abort(), 45000); };
     try {
       const res = await fetch(url, { signal: ctrl.signal });
       if (!res.ok) throw new Error(`${label} HTTP ${res.status}`);
-      const total = Number(res.headers.get('content-length')) || 0;
       const reader = res.body.getReader();
       const chunks = [];
-      let got = 0, lastPct = -1;
+      let got = 0, lastShown = 0;
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
         bump();
         chunks.push(value);
         got += value.length;
-        const pct = total ? Math.round((got / total) * 100) : -1;
-        if (pct !== lastPct && (pct === -1 || pct % 5 === 0 || pct === 100)) {
-          lastPct = pct;
-          onPct(pct, got, total);
+        const now = Date.now();
+        if (onProgress && (now - lastShown > 220 || got >= expected)) {
+          lastShown = now;
+          onProgress(got, expected);
         }
       }
+      if (onProgress) onProgress(expected, expected);
       const buf = new Uint8Array(got);
       let off = 0;
       for (const c of chunks) { buf.set(c, off); off += c.length; }
@@ -996,15 +997,20 @@ import { GestureRecognizer, FilesetResolver } from './vendor/mp/vision_bundle.mj
       // 先把 wasm 和模型拉下来（带进度、并发两个连接），再交给 MediaPipe
       let modelBuf = null;
       try {
+        const WASM_BYTES = 9423986;                     // vendor/mp/wasm/vision_wasm_internal.wasm
+        const MODEL_BYTES = 8373440;                    // vendor/models/gesture_recognizer.task
         const prog = { wasm: 0, model: 0 };
-        const show = () => setStatus('准备手势模型…', `wasm ${prog.wasm}% · 模型 ${prog.model}%`, '');
+        const mb = n => (n / 1048576).toFixed(1);
+        const pctOf = (got, exp) => Math.min(100, Math.round((got / exp) * 100));
+        const show = () => setStatus('准备手势模型…',
+          `wasm ${mb(prog.wasm)}MB ${pctOf(prog.wasm, WASM_BYTES)}% · 模型 ${mb(prog.model)}MB ${pctOf(prog.model, MODEL_BYTES)}%`, '');
         show();
         const [, , mBuf] = await Promise.all([
-          fetchAsset('./vendor/mp/wasm/vision_wasm_internal.js', 'wasm loader', () => {}),
-          fetchAsset('./vendor/mp/wasm/vision_wasm_internal.wasm', 'wasm',
-            p => { prog.wasm = p < 0 ? 0 : p; show(); }),
-          fetchAsset('./vendor/models/gesture_recognizer.task', 'model',
-            p => { prog.model = p < 0 ? 0 : p; show(); })
+          fetchAsset('./vendor/mp/wasm/vision_wasm_internal.js', 'wasm loader', 209826, null),
+          fetchAsset('./vendor/mp/wasm/vision_wasm_internal.wasm', 'wasm', WASM_BYTES,
+            (got, exp) => { prog.wasm = Math.min(got, exp); show(); }),
+          fetchAsset('./vendor/models/gesture_recognizer.task', 'model', MODEL_BYTES,
+            (got, exp) => { prog.model = Math.min(got, exp); show(); })
         ]);
         modelBuf = mBuf;
       } catch (eFetch) {
