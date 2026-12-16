@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>Merry Christmas</title>
+<meta name="theme-color" content="#000000" />
+<link rel="manifest" href="./manifest.json" />
+<link rel="apple-touch-icon" href="./icons/icon-192.png" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="圣诞树" />
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body {
+    font-family: Georgia, 'Times New Roman', 'Songti SC', 'Noto Serif CJK SC', serif;
+    -webkit-tap-highlight-color: transparent;
+    cursor: grab;
+  }
+  body.dragging { cursor: grabbing; }
+  canvas { display: block; width: 100%; height: 100%; }
+
+  #overlay {
+    position: fixed; inset: 0; pointer-events: none;
+    display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
+    padding-bottom: 2.6vh; box-sizing: border-box;
+  }
+  /* 文字下面压一层极淡的暗晕，避免金树把标题吃掉 */
+  #overlay::before {
+    content: ''; position: absolute; left: 50%; bottom: 0;
+    width: 120vw; height: 46vh; transform: translateX(-50%);
+    background: radial-gradient(ellipse 46% 60% at 50% 78%, rgba(0,0,0,.62), rgba(0,0,0,0) 70%);
+  }
+  #meta, #msg { position: relative; }
+  #meta {
+    font-size: clamp(9px, 1.15vw, 15px);
+    letter-spacing: .32em; text-transform: uppercase;
+    color: rgba(255, 232, 186, .72);
+    margin-bottom: .8em; text-align: center;
+    text-shadow: 0 0 20px rgba(255, 178, 74, .45);
+  }
+  #msg {
+    margin: 0; font-weight: 400; font-style: italic;
+    font-size: clamp(26px, 4.2vw, 62px);
+    letter-spacing: .06em;
+    background: linear-gradient(100deg, #cf9740 0%, #ffecc4 26%, #fffdf6 46%, #f6cd84 64%, #b87a24 100%);
+    -webkit-background-clip: text; background-clip: text;
+    color: transparent;
+    filter: drop-shadow(0 0 30px rgba(255, 186, 84, .5)) drop-shadow(0 2px 10px rgba(0, 0, 0, .55)) drop-shadow(0 0 3px rgba(255, 236, 198, .45));
+  }
+  #msg.plain {
+    font-style: normal; letter-spacing: .12em;
+    font-size: clamp(20px, 2.9vw, 40px);
+  }
+
+  #hint {
+    position: fixed; left: 22px; bottom: 18px;
+    font-size: 12px; letter-spacing: .18em;
+    color: rgba(255, 236, 205, .30);
+    transition: opacity 1.2s ease;
+  }
+  #hint.gone { opacity: 0; }
+
+  #fatal {
+    position: fixed; inset: 0; display: none;
+    align-items: center; justify-content: center;
+    color: #ffcf8a; font-size: 14px; letter-spacing: .1em;
+    background: radial-gradient(circle at 50% 50%, #120b03, #000 70%);
+    text-align: center; padding: 24px;
+  }
+
+  /* 悬停在礼盒上时，光标变成手指 */
+  body.gift-hover { cursor: pointer; }
+  body.gift-hover.dragging { cursor: grabbing; }
+
+  /* ---------------- 贺卡弹层 ---------------- */
+  #card-overlay {
+    position: fixed; inset: 0; z-index: 60;
+    display: grid; place-items: center;
+    padding: 4vh 4vw; box-sizing: border-box;
+    opacity: 0; pointer-events: none;
+    transition: opacity .35s ease;
+  }
+  #card-overlay.show { opacity: 1; pointer-events: auto; }
+
+  .card-scrim {
+    position: absolute; inset: 0;
+    background: radial-gradient(circle at 50% 42%, rgba(24, 14, 5, .52), rgba(0, 0, 0, .88) 72%);
+    -webkit-backdrop-filter: blur(7px) saturate(.92);
+    backdrop-filter: blur(7px) saturate(.92);
+  }
+
+  .card {
+    position: relative;
+    width: min(92vw, 680px);
+    max-height: 90vh;
+    display: flex; flex-direction: column;
+    overflow: hidden;
+    background: linear-gradient(162deg, rgba(28, 19, 10, .97), rgba(7, 5, 3, .99));
+    border: 1px solid rgba(255, 208, 138, .26);
+    border-radius: 18px;
+    box-shadow:
+      0 34px 90px rgba(0, 0, 0, .78),
+      0 0 70px rgba(255, 170, 70, .10),
+      inset 0 1px 0 rgba(255, 238, 205, .14);
+    transform: translateY(24px) scale(.962);
+    opacity: 0;
+    transition: transform .5s cubic-bezier(.2, .75, .25, 1), opacity .38s ease;
+  }
+  #card-overlay.show .card { transform: none; opacity: 1; }
+
+  .card-art {
+    position: relative;
+    aspect-ratio: 16 / 10;
+    background: #080605;
+    overflow: hidden;
+    flex: 0 0 auto;
+  }
+  .card-art canvas, .card-art img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  /* hidden 属性要压过上面的 display:block，否则被藏起来的元素照样占位、把另一层顶出可视区 */
+  .card-art [hidden] { display: none !important; }
+  .card-art::after {
+    content: ''; position: absolute; inset: 0;
+    background: linear-gradient(to bottom, rgba(8, 6, 4, 0) 62%, rgba(12, 9, 5, .92) 100%);
+  }
+
+  .card-body { padding: 20px 28px 22px; overflow-y: auto; }
+  .card-eyebrow {
+    font-size: 10px; letter-spacing: .34em; text-transform: uppercase;
+    color: rgba(255, 214, 150, .5); margin-bottom: 10px;
+  }
+  .card-body h2 {
+    margin: 0 0 12px;
+    font-size: clamp(19px, 2.5vw, 26px);
+    font-weight: 500; letter-spacing: .04em;
+    color: #ffe6bd;
+    text-shadow: 0 0 22px rgba(255, 180, 84, .28);
+  }
+  .card-body p {
+    margin: 0;
+    font-size: clamp(13.5px, 1.5vw, 15px);
+    line-height: 1.95;
+    color: rgba(240, 232, 219, .84);
+    white-space: pre-wrap;
+  }
+  .card-actions {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 14px; margin-top: 20px;
+  }
+  .card-hint { font-size: 11px; letter-spacing: .16em; color: rgba(240, 224, 200, .30); }
+  #card-close {
+    font: inherit; font-size: 13px; letter-spacing: .16em;
+    color: #ffe8c2; cursor: pointer;
+    padding: 9px 20px; border-radius: 999px;
+    border: 1px solid rgba(255, 206, 138, .35);
+    background: rgba(255, 198, 116, .08);
+    transition: background .25s ease, border-color .25s ease, transform .18s ease;
+  }
+  #card-close:hover { background: rgba(255, 198, 116, .16); border-color: rgba(255, 214, 150, .55); }
+  #card-close:active { transform: scale(.97); }
+  #card-close:focus-visible { outline: 2px solid rgba(255, 214, 150, .6); outline-offset: 2px; }
+
+  @media (max-width: 560px) {
+    .card-art { aspect-ratio: 4 / 3; }
+    .card-body { padding: 16px 18px 18px; }
+    .card-hint { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #card-overlay, .card { transition: none; }
+  }
+
+  /* ---------------- 许愿星小面板 ---------------- */
+  #wish-panel {
+    position: fixed; left: 50%; bottom: 17vh; z-index: 55;
+    width: min(92vw, 460px);
+    transform: translate(-50%, 14px) scale(.97);
+    opacity: 0; pointer-events: none;
+    transition: opacity .28s ease, transform .32s cubic-bezier(.2, .75, .25, 1);
+    background: linear-gradient(160deg, rgba(26, 18, 10, .96), rgba(9, 7, 4, .98));
+    border: 1px solid rgba(255, 208, 138, .28);
+    border-radius: 14px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, .7), 0 0 40px rgba(255, 170, 70, .08);
+    padding: 16px 18px 12px; box-sizing: border-box;
+  }
+  #wish-panel.show { opacity: 1; pointer-events: auto; transform: translate(-50%, 0) scale(1); }
+  .wish-eyebrow {
+    font-size: 10px; letter-spacing: .3em; text-transform: uppercase;
+    color: rgba(255, 214, 150, .55); margin-bottom: 8px;
+  }
+  #wish-view { font-size: 15px; line-height: 1.75; color: #ffe9c6; margin-bottom: 4px; white-space: pre-wrap; }
+  #wish-input {
+    width: 100%; box-sizing: border-box; font: inherit; font-size: 14px;
+    color: #fff3dd; padding: 10px 12px; outline: none;
+    background: rgba(255, 255, 255, .04);
+    border: 1px solid rgba(255, 208, 138, .22); border-radius: 9px;
+  }
+  #wish-input::placeholder { color: rgba(255, 232, 195, .28); }
+  #wish-input:focus { border-color: rgba(255, 214, 150, .55); background: rgba(255, 255, 255, .07); }
+  .wish-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .wish-actions button {
+    font: inherit; font-size: 12.5px; letter-spacing: .12em; color: #ffe8c2; cursor: pointer;
+    padding: 8px 14px; border-radius: 999px;
+    border: 1px solid rgba(255, 206, 138, .3); background: rgba(255, 198, 116, .08);
+    transition: background .2s ease, border-color .2s ease;
+  }
+  .wish-actions button:hover { background: rgba(255, 198, 116, .16); border-color: rgba(255, 214, 150, .5); }
+  #wish-save { background: rgba(255, 198, 116, .18); border-color: rgba(255, 214, 150, .5); }
+  .wish-tip { margin-top: 8px; font-size: 10.5px; letter-spacing: .14em; color: rgba(240, 224, 200, .28); }
+  @media (max-width: 560px) { #wish-panel { bottom: 22vh; } }
+
+  /* 轻提示 */
+  #toast {
+    position: fixed; left: 50%; bottom: 9vh; z-index: 70;
+    transform: translate(-50%, 10px);
+    padding: 10px 18px; border-radius: 999px;
+    font-size: 13px; letter-spacing: .08em; color: #ffe9c6;
+    background: rgba(20, 14, 7, .92);
+    border: 1px solid rgba(255, 208, 138, .26);
+    box-shadow: 0 12px 36px rgba(0, 0, 0, .6);
+    opacity: 0; pointer-events: none;
+    transition: opacity .25s ease, transform .25s ease;
+    white-space: nowrap;
+  }
+  #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  /* headless 截图时：不加任何半透明覆盖层 */
+  body.shot #hint { display: none; }
+</style>
+<link rel="stylesheet" href="./gold3d-editor.css" />
+</head>
+<body>
+<canvas id="scene"></canvas>
+
+<div id="overlay">
+  <div id="meta"></div>
+  <h1 id="msg">Merry Christmas</h1>
+</div>
+<div id="hint">拖拽旋转 &nbsp;·&nbsp; 滚轮缩放 &nbsp;·&nbsp; 点礼盒开贺卡 &nbsp;·&nbsp; 点树挂星 &nbsp;·&nbsp; E 编辑内容</div>
+<div id="fatal"></div>
+
+<div id="card-overlay" aria-hidden="true">
+  <div class="card-scrim"></div>
+  <div class="card" role="dialog" aria-modal="true" aria-labelledby="card-title">
+    <div class="card-art">
+      <canvas id="card-canvas"></canvas>
+      <img id="card-img" alt="" hidden />
+    </div>
+    <div class="card-body">
+      <div class="card-eyebrow" id="card-eyebrow"></div>
+      <h2 id="card-title"></h2>
+      <p id="card-text"></p>
+      <div class="card-actions">
+        <span class="card-hint">点空白处也可以收起</span>
+        <button id="card-close" type="button">收好</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="wish-panel" aria-hidden="true">
+  <div class="wish-eyebrow" id="wish-eyebrow">挂一颗星</div>
+  <div id="wish-view"></div>
+  <input id="wish-input" maxlength="40" placeholder="写一句话，它会挂在这根枝条上" />
+  <div class="wish-actions">
+    <button id="wish-save" type="button">挂上去</button>
+    <button id="wish-delete" type="button">摘下来</button>
+    <button id="wish-share" type="button">发给他</button>
+    <button id="wish-cancel" type="button">算了</button>
+  </div>
+  <div class="wish-tip">Enter 挂上 · Esc 取消</div>
+</div>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three/three.module.js",
+    "three/addons/": "./vendor/three/addons/"
+  }
+}
+</script>
+<script type="module" src="./js/main.js"></script>
+</body>
+</html>
